@@ -77,20 +77,72 @@ if (uploadTrigger && fileInput) {
         fileInput.click();
     });
 
-    // Handle file selection
-    fileInput.addEventListener('change', (e) => {
+    // Handle file selection - SEND TO PREPROCESSOR
+    fileInput.addEventListener('change', async (e) => {
         if (e.target.files.length > 0) {
             const file = e.target.files[0];
-            scannerInput.value = `[LOADING FILE METADATA]...\n> FILE: ${file.name}\n> TYPE: ${file.type}\n> SIZE: ${(file.size / 1024).toFixed(2)} KB\n\n[READY FOR ANALYSIS]`;
 
-            // Simulate "Reading"
+            // Show loading state
+            scannerInput.value = `[LOADING FILE]...
+> FILE: ${file.name}
+> TYPE: ${file.type}
+> SIZE: ${(file.size / 1024).toFixed(2)} KB
+
+[EXTRACTING TEXT...]`;
+
             uploadTrigger.classList.add('loading');
-            setTimeout(() => {
-                uploadTrigger.classList.remove('loading');
-            }, 500);
+
+            try {
+                // Determine endpoint based on file type
+                let endpoint = 'http://127.0.0.1:8001/analyze_document'; // Default
+
+                if (file.type === 'application/pdf') {
+                    endpoint = 'http://127.0.0.1:8001/analyze_pdf';
+                } else if (file.type.startsWith('image/')) {
+                    endpoint = 'http://127.0.0.1:8001/analyze_image';
+                }
+
+                // Send to preprocessor API
+                const formData = new FormData();
+                formData.append('file', file);
+
+                const response = await fetch(endpoint, {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const data = await response.json();
+
+                if (data.error) {
+                    scannerInput.value = `[ERROR] ${data.error}\n\n> File: ${file.name}\n> Ensure preprocessor API is running on port 8001`;
+                } else if (data.text && data.text.trim()) {
+                    // Success - show extracted text
+                    scannerInput.value = data.text;
+
+                    // Trigger input event to update highlighting
+                    scannerInput.dispatchEvent(new Event('input'));
+                } else {
+                    scannerInput.value = `[NO TEXT EXTRACTED]\n\n> File: ${file.name}\n> The file may be image-only or encrypted.\n> Ensure Tesseract OCR is installed for image extraction.`;
+                }
+
+            } catch (error) {
+                console.error('Preprocessor connection failed:', error);
+                scannerInput.value = `[CONNECTION ERROR]
+> Could not reach Preprocessor API
+> 
+> Make sure to run:
+> python preprocessor_app.py
+> 
+> (Runs on port 8001)
+>
+> File: ${file.name}`;
+            }
+
+            uploadTrigger.classList.remove('loading');
         }
     });
 }
+
 
 // ==================================================
 // LIVE TEXTBOX HIGHLIGHTING (DYNAMIC + PROACTIVE)
@@ -530,9 +582,13 @@ function renderSafe() {
     }
 
     urlState.safe.forEach(item => {
+        // Format timestamp
+        const timestamp = formatTimestamp(item.timestamp);
+
         const div = document.createElement('div');
         div.className = 'url-card safe';
         div.innerHTML = `
+            <span class="url-timestamp" style="color: #00FF9D; font-size: 0.75rem; min-width: 130px; font-family: var(--font-mono);">${timestamp}</span>
             <span class="url-icon">✅</span>
             <span class="url-text">${item.url}</span>
             <span class="url-reason">${item.reason || 'Trusted source'}</span>
@@ -540,6 +596,18 @@ function renderSafe() {
         `;
         urlList.appendChild(div);
     });
+}
+
+// Format timestamp helper
+function formatTimestamp(ts) {
+    if (!ts) return '';
+    try {
+        const date = new Date(ts);
+        return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ' ' +
+            date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
+    } catch {
+        return ts;
+    }
 }
 
 // Render threat URLs
@@ -553,9 +621,13 @@ function renderThreats() {
     }
 
     urlState.threats.forEach(item => {
+        // Format timestamp
+        const timestamp = formatTimestamp(item.timestamp);
+
         const div = document.createElement('div');
         div.className = 'url-card threat';
         div.innerHTML = `
+            <span class="url-timestamp" style="color: #00FF9D; font-size: 0.75rem; min-width: 130px; font-family: var(--font-mono);">${timestamp}</span>
             <span class="url-icon">❌</span>
             <span class="url-text">${item.url}</span>
             <span class="url-reason">${item.reason || 'Low credibility'}</span>
@@ -569,10 +641,68 @@ function openSite(url) {
     window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-// Legacy logging for scan events (minimal)
+// Activity logging with timestamps
 function addToLogs(type, details, severity) {
-    // No longer rendering to DOM - dashboard is URL-focused now
-    console.log(`[${type}] ${details} (${severity})`);
+    const logsContainer = document.getElementById('activityLogs');
+    if (!logsContainer) return;
+
+    // Clear empty state on first log
+    if (logsContainer.querySelector('.empty-state')) {
+        logsContainer.innerHTML = '';
+    }
+
+    // Get current timestamp
+    const now = new Date();
+    const timestamp = now.toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+    });
+    const dateStr = now.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric'
+    });
+
+    // Determine severity color
+    let severityColor = '#00FF9D';  // Default green
+    let severityIcon = '●';
+    if (severity === 'HIGH') {
+        severityColor = '#ff3333';
+        severityIcon = '🔴';
+    } else if (severity === 'MEDIUM') {
+        severityColor = '#ffc107';
+        severityIcon = '🟡';
+    } else if (severity === 'LOW' || severity === 'INFO') {
+        severityColor = '#00FF9D';
+        severityIcon = '🟢';
+    }
+
+    // Create log entry
+    const logEntry = document.createElement('div');
+    logEntry.style.cssText = `
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 10px;
+        margin-bottom: 6px;
+        background: rgba(0, 20, 15, 0.6);
+        border-left: 3px solid ${severityColor};
+        border-radius: 4px;
+    `;
+
+    logEntry.innerHTML = `
+        <span style="color: var(--text-muted); font-size: 0.75rem; min-width: 85px;">${dateStr} ${timestamp}</span>
+        <span style="font-size: 0.9rem;">${severityIcon}</span>
+        <span style="color: ${severityColor}; font-weight: 600; min-width: 120px;">[${type}]</span>
+        <span style="color: #fff; flex: 1;">${details}</span>
+    `;
+
+    // Add to top of logs (newest first)
+    logsContainer.insertBefore(logEntry, logsContainer.firstChild);
+
+    // Also log to console
+    console.log(`[${timestamp}] [${type}] ${details} (${severity})`);
 }
 
 function generateAnalysis(input) {

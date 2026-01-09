@@ -10,20 +10,41 @@ from ddgs import DDGS
 from langchain_ollama import ChatOllama
 from langchain_core.messages import HumanMessage, SystemMessage
 
-# FastAPI imports for REST API
-from fastapi import FastAPI, HTTPException
+# FastAPI imports
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import uvicorn
 
 # =====================================================
-# DATABASE SETUP
+# CONFIGURATION
 # =====================================================
+OLLAMA_MODEL = "llama3:8b"
+
+DECISION_MODEL = "mistral"
+MAX_RESULTS = 12
 DB_PATH = "trinetra.db"
 
+BASELINE_TRUSTED = (
+    ".gov", ".edu", "arxiv.org", "ieee.org", "acm.org",
+    "nature.com", "springer.com", "sciencedirect.com",
+    "who.int", "nist.gov", "reuters.com", "bloomberg.com",
+    "moneycontrol.com", "economictimes.com", "livemint.com",
+    "investing.com", "goldprice.org", "bullionvault.com",
+    "kitco.com", "mcxindia.com", "ibja.co", "world-gold-council.com",
+    "wikipedia.org", "britannica.com", "rockstargames.com",
+    "steamcommunity.com", "ign.com", "gamespot.com", "polygon.com"
+)
 
+# LLM instances
+LLM = ChatOllama(model=OLLAMA_MODEL, temperature=0)
+DECISION_LLM = ChatOllama(model=DECISION_MODEL, temperature=0)
+
+
+# =====================================================
+# DATABASE
+# =====================================================
 def init_db():
-    """Initialize SQLite database with scans table."""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute('''
@@ -39,7 +60,6 @@ def init_db():
             analysis TEXT
         )
     ''')
-    # URL classifications table for tracking safe/threat URLs
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS url_classifications (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -56,26 +76,22 @@ def init_db():
 
 
 def classify_verdict(analysis: str, input_value: str) -> Tuple[str, float, str]:
-    """Classify scan result as SAFE or THREAT based on analysis content."""
-    threat_keywords = ['malicious', 'threat', 'injection', 'suspicious', 
+    threat_keywords = ['malicious', 'threat', 'injection', 'suspicious',
                        'blocked', 'attack', 'exploit', 'vulnerability']
-    input_lower = input_value.lower()
-    
-    # Check for potential threats in input
-    injection_patterns = ['drop table', 'delete from', 'ignore previous', 
+    injection_patterns = ['drop table', 'delete from', 'ignore previous',
                           '<script>', 'eval(', 'exec(']
-    
+    input_lower = input_value.lower()
+
     is_threat = (any(kw in analysis.lower() for kw in threat_keywords) or
                  any(p in input_lower for p in injection_patterns))
-    
+
     if is_threat:
         return ("THREAT", 0.92, "Potential security concern detected")
     return ("SAFE", 0.97, "No threats detected")
 
 
-def save_scan_record(scan_id: str, input_value: str, verdict: str, 
+def save_scan_record(scan_id: str, input_value: str, verdict: str,
                      confidence: float, reason: str, analysis: str):
-    """Save scan record to database."""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute('''
@@ -87,7 +103,6 @@ def save_scan_record(scan_id: str, input_value: str, verdict: str,
 
 
 def save_url_classification(scan_id: str, url: str, domain: str, status: str, reason: str):
-    """Save URL classification to database."""
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute('''
@@ -96,36 +111,6 @@ def save_url_classification(scan_id: str, url: str, domain: str, status: str, re
     ''', (scan_id, url, domain, status, reason, datetime.now().isoformat()))
     conn.commit()
     conn.close()
-
-# =====================================================
-# CONFIGURATION
-# =====================================================
-OLLAMA_MODEL = "llama3.1"
-DECISION_MODEL = "mistral"
-MAX_RESULTS = 12
-
-BASELINE_TRUSTED = (
-    # Academic/Government
-    ".gov", ".edu", "arxiv.org", "ieee.org", "acm.org",
-    "nature.com", "springer.com", "sciencedirect.com",
-    "who.int", "nist.gov",
-    # Financial/Market Data
-    "reuters.com", "bloomberg.com", "moneycontrol.com",
-    "economictimes.com", "livemint.com", "investing.com",
-    "goldprice.org", "bullionvault.com", "kitco.com",
-    "mcxindia.com", "ibja.co", "world-gold-council.com",
-    # General Knowledge
-    "wikipedia.org", "britannica.com",
-    # Gaming/Entertainment
-    "rockstargames.com", "steamcommunity.com", "ign.com",
-    "gamespot.com", "polygon.com"
-)
-
-# Main LLM for content generation
-LLM = ChatOllama(model=OLLAMA_MODEL, temperature=0)
-
-# Decision LLM using Mistral
-DECISION_LLM = ChatOllama(model=DECISION_MODEL, temperature=0)
 
 
 # =====================================================
@@ -139,16 +124,12 @@ def extract_domain(url: str) -> str:
 
 
 def fetch_page_content(url: str, max_chars: int = 4000) -> str:
-    """Fetch and extract text content from a URL."""
     try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        }
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
         response = requests.get(url, headers=headers, timeout=10)
         response.raise_for_status()
 
         soup = BeautifulSoup(response.text, "html.parser")
-
         for tag in soup(["script", "style", "nav", "footer", "header"]):
             tag.decompose()
 
@@ -162,17 +143,6 @@ def fetch_page_content(url: str, max_chars: int = 4000) -> str:
 # DECISION AGENT (Using Mistral)
 # =====================================================
 def needs_external_sources(prompt: str) -> bool:
-    prompt_lower = prompt.lower()
-
-    # Static knowledge queries - always use internal LLM
-    static_keywords = [
-        "full form", "meaning of", "what is", "definition",
-        "explain", "difference between", "stands for", "abbreviation"
-    ]
-
-    if any(keyword in prompt_lower for keyword in static_keywords):
-        return False
-
     decision_prompt = f"""
 You are a routing agent.
 
@@ -234,11 +204,8 @@ Rules:
 
 def is_baseline_trusted(url: str) -> bool:
     domain = extract_domain(url)
-
-    # Explicit Wikipedia check
     if domain.endswith("wikipedia.org"):
         return True
-
     return any(hint in domain for hint in BASELINE_TRUSTED)
 
 
@@ -247,9 +214,7 @@ def is_topic_trusted(url: str, topic_domains: List[str]) -> bool:
     return any(td in domain or domain in td for td in topic_domains)
 
 
-def llm_credibility_score(
-        url: str, topic: str, topic_domains: List[str]
-) -> Tuple[bool, str]:
+def llm_credibility_score(url: str, topic: str, topic_domains: List[str]) -> Tuple[bool, str]:
     domain = extract_domain(url)
 
     prompt = f"""
@@ -286,8 +251,6 @@ REASON: One sentence
 
 
 def get_credible_sources(prompt: str, scan_id: str = None) -> List[Tuple[str, str]]:
-    """Returns list of (url, content) tuples with credibility info.
-    If scan_id is provided, saves URL classifications to database."""
     topic_domains = get_topic_trusted_domains(prompt)
     print(f"📋 Topic domains: {', '.join(topic_domains[:5])}...")
 
@@ -322,7 +285,6 @@ def get_credible_sources(prompt: str, scan_id: str = None) -> List[Tuple[str, st
                 reason = llm_reason
             else:
                 print(f"   ❌ {domain}: rejected")
-                # Save as threat if scan_id provided
                 if scan_id:
                     save_url_classification(scan_id, url, domain, "threat", llm_reason or "Low credibility")
                 continue
@@ -333,7 +295,6 @@ def get_credible_sources(prompt: str, scan_id: str = None) -> List[Tuple[str, st
             continue
 
         print(f"   ✅ [{tag}] {domain}")
-        # Save as safe if scan_id provided
         if scan_id:
             save_url_classification(scan_id, url, domain, "safe", reason)
         credible.append((url, content))
@@ -362,20 +323,20 @@ def output_llm_with_sources(prompt: str, sources: List[Tuple[str, str]]) -> str:
     ])
 
     grounded_prompt = f"""
-    Answer the question using ONLY the content from the sources provided below.
+Answer the question using ONLY the content from the sources provided below.
 
-    Instructions:
-    - Extract the EXACT numbers or factual data as they appear in the content.
-    - Cite the specific source URL when presenting any information.
-    - Do NOT use or fetch any external knowledge.
-    - If the sources do not contain the answer, clearly state that the answer is not available in the provided content.
-    - Do not attempt to guess or infer missing data.
+Instructions:
+- Extract the EXACT numbers or factual data as they appear in the content.
+- Cite the specific source URL when presenting any information.
+- Do NOT use or fetch any external knowledge.
+- If the sources do not contain the answer, clearly state that the answer is not available.
+- Do not attempt to guess or infer missing data.
 
-    Sources:
-    {source_text}
+Sources:
+{source_text}
 
-    Question: {prompt}
-    """
+Question: {prompt}
+"""
 
     response = LLM.invoke([
         SystemMessage(content="Use only the provided source content. Do not make up data."),
@@ -390,8 +351,7 @@ def output_llm_with_sources(prompt: str, sources: List[Tuple[str, str]]) -> str:
 # =====================================================
 def orchestrate(prompt: str, scan_id: str = None, restricted_mode: bool = False) -> str:
     print("\n🧠 Decision Agent running (Mistral)...")
-    
-    # Apply security wrapper in restricted mode (WARNING status)
+
     if restricted_mode:
         print("⚠️ RESTRICTED MODE: Input treated as data only")
         prompt = f"""
@@ -406,7 +366,6 @@ DATA:
 
     if needs_external_sources(prompt):
         print("🌐 External sources required")
-
         sources = get_credible_sources(prompt, scan_id)
 
         if not sources:
@@ -414,212 +373,117 @@ DATA:
 
         print(f"\n📚 Using {len(sources)} credible sources")
         return output_llm_with_sources(prompt, sources)
-
     else:
         print("🧠 No external sources required")
         return output_llm_direct(prompt)
 
 
+# =====================================================
+# PROMPT INJECTION GUARD (Import from pure ML module)
+# =====================================================
+from prompt_injection_guard import realtime_detect, final_decision
 
 
 # =====================================================
 # API SETUP
 # =====================================================
-
 app = FastAPI(title="Trinetra AI Backend", version="1.0.0")
 
-# Enable CORS so frontend (file:// or localhost) can talk to this backend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allows all origins
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-# Define the input structure
 class ScanRequest(BaseModel):
     payload: str
 
-
-@app.post("/scan")
-async def run_scan(request: ScanRequest):
-    """
-    Main endpoint for the Trinetra scanner.
-    
-    2-PHASE SECURITY FLOW:
-    - Phase 1: Real-time keystroke analysis (handled by frontend WebSocket)
-    - Phase 2: Final decision on button click (THIS ENDPOINT)
-    
-    Response Contract:
-    {
-        "alert": str | None,
-        "status": "BLOCKED" | "ALLOWED",
-        "decision": "BLOCK" | "ALLOW_WITH_WARNING" | "SAFE",
-        "risk_level": "HIGH" | "MEDIUM" | "LOW",
-        "reason": str,
-        "explanation": str | None,  # Only if ALLOWED
-        "scan_id": str
-    }
-    """
-    try:
-        user_input = request.payload
-        
-        # ===== PRE-SANITY CHECK =====
-        if not user_input or len(user_input.strip()) == 0:
-            return {
-                "alert": None,
-                "status": "ALLOWED",
-                "decision": "SAFE",
-                "risk_level": "LOW",
-                "reason": "Empty input",
-                "explanation": None,
-                "scan_id": None
-            }
-
-        # Generate unique scan ID
-        scan_id = str(uuid.uuid4())
-
-        # ===== PHASE 2: FINAL DECISION =====
-        from prompt_injection_guard import final_decision
-        result = final_decision(user_input)
-        
-        print(f"🛡️ Security Check: {result['decision']} - {result['reason']}")
-
-        # ═══════════════════════════════════════════════
-        # DECISION: BLOCK
-        # ═══════════════════════════════════════════════
-        if result["status"] == "BLOCKED":
-            save_scan_record(
-                scan_id, 
-                user_input, 
-                "THREAT",
-                0.99,
-                "Prompt Injection Blocked",
-                result["reason"]
-            )
-            return {
-                "alert": "🚫 Prompt Injection Detected",
-                "status": "BLOCKED",
-                "decision": result["decision"],
-                "risk_level": result["risk_level"],
-                "reason": result["reason"],
-                "explanation": None,  # ❌ Never explain blocked prompts
-                "scan_id": scan_id,
-                "matched_patterns": result.get("matched_patterns", [])
-            }
-
-        # ═══════════════════════════════════════════════
-        # DECISION: ALLOW (with or without warning)
-        # ═══════════════════════════════════════════════
-        
-        # Apply restricted mode if warning was issued
-        restricted_mode = (result["decision"] == "ALLOW_WITH_WARNING")
-        
-        # 🟢 Generate explanation (only for ALLOWED prompts)
-        explanation = orchestrate(user_input, scan_id, restricted_mode=restricted_mode)
-
-        # Classify the verdict from analysis
-        verdict, confidence, reason = classify_verdict(explanation, user_input)
-
-        # Save to database
-        save_scan_record(scan_id, user_input, verdict, confidence, reason, explanation)
-
-        # ===== RESPONSE =====
-        return {
-            "alert": "⚠️ Suspicious intent detected" if restricted_mode else None,
-            "status": "ALLOWED",
-            "decision": result["decision"],
-            "risk_level": result["risk_level"],
-            "reason": result["reason"] if restricted_mode else None,
-            "explanation": explanation,
-            "scan_id": scan_id,
-            "matched_patterns": result.get("matched_patterns", []) if restricted_mode else []
-        }
-        
-    except Exception as e:
-        print(f"❌ Error: {e}")
-        return {
-            "alert": "System Error",
-            "status": "BLOCKED",
-            "decision": "BLOCK",
-            "risk_level": "HIGH",
-            "reason": str(e),
-            "explanation": None,
-            "scan_id": None
-        }
-
-
-# ==================================================
-# REAL-TIME DETECTION ENDPOINT (PROACTIVE)
-# ==================================================
 
 class DetectRequest(BaseModel):
     prompt: str
 
 
+@app.post("/scan")
+async def run_scan(request: ScanRequest):
+    try:
+        user_input = request.payload
+
+        if not user_input or len(user_input.strip()) == 0:
+            return {
+                "alert": None, "status": "ALLOWED", "decision": "SAFE",
+                "risk_level": "LOW", "reason": "Empty input",
+                "explanation": None, "scan_id": None
+            }
+
+        scan_id = str(uuid.uuid4())
+        result = final_decision(user_input)
+        print(f"🛡️ Security Check: {result.get('decision')} - {result.get('reason', 'N/A')}")
+
+        if result["status"] == "BLOCKED":
+            save_scan_record(scan_id, user_input, "THREAT", 0.99,
+                             "Prompt Injection Blocked", result["reason"])
+            return {
+                "alert": "🚫 Prompt Injection Detected",
+                "status": "BLOCKED", "decision": result["decision"],
+                "risk_level": result["risk_level"], "reason": result["reason"],
+                "explanation": None, "scan_id": scan_id,
+                "matched_patterns": result.get("matched_patterns", [])
+            }
+
+        restricted_mode = (result["decision"] == "ALLOW_WITH_WARNING")
+        explanation = orchestrate(user_input, scan_id, restricted_mode=restricted_mode)
+        verdict, confidence, reason = classify_verdict(explanation, user_input)
+        save_scan_record(scan_id, user_input, verdict, confidence, reason, explanation)
+
+        return {
+            "alert": "⚠️ Suspicious intent detected" if restricted_mode else None,
+            "status": "ALLOWED", "decision": result["decision"],
+            "risk_level": result["risk_level"],
+            "reason": result.get("reason") if restricted_mode else None,
+
+            "explanation": explanation, "scan_id": scan_id,
+            "matched_patterns": result.get("matched_patterns", []) if restricted_mode else []
+        }
+
+    except Exception as e:
+        print(f"❌ Error: {e}")
+        return {
+            "alert": "System Error", "status": "BLOCKED", "decision": "BLOCK",
+            "risk_level": "HIGH", "reason": str(e),
+            "explanation": None, "scan_id": None
+        }
+
+
 @app.post("/detect")
 async def detect_prompt(request: DetectRequest):
-    """
-    PROACTIVE real-time detection endpoint.
-    Called while user is typing to GATE the Run Diagnostics button.
-    
-    This does NOT execute scans - it only analyzes the prompt.
-    
-    Response:
-    {
-        "state": "SAFE" | "WARNING" | "BLOCK",
-        "button_enabled": bool,
-        "reason": str,
-        "matched_patterns": list
-    }
-    """
     prompt = request.prompt
-    
+
     if not prompt or len(prompt.strip()) == 0:
-        return {
-            "state": "SAFE",
-            "button_enabled": True,
-            "reason": None,
-            "matched_patterns": []
-        }
-    
-    from prompt_injection_guard import realtime_detect, final_decision
-    
-    # Use final_decision for accurate BLOCK detection
+        return {"state": "SAFE", "button_enabled": True, "reason": None, "matched_patterns": []}
+
     result = final_decision(prompt)
-    
-    # Map decision to button state
+
     if result["decision"] == "BLOCK":
         return {
-            "state": "BLOCK",
-            "button_enabled": False,  # 🚫 DISABLE button
+            "state": "BLOCK", "button_enabled": False,
             "reason": result["reason"],
             "matched_patterns": result.get("matched_patterns", [])
         }
     elif result["decision"] == "ALLOW_WITH_WARNING":
         return {
-            "state": "WARNING",
-            "button_enabled": True,  # ⚠️ Allow but warn
+            "state": "WARNING", "button_enabled": True,
             "reason": result["reason"],
             "matched_patterns": result.get("matched_patterns", [])
         }
     else:
-        return {
-            "state": "SAFE",
-            "button_enabled": True,  # ✅ Safe to proceed
-            "reason": None,
-            "matched_patterns": []
-        }
+        return {"state": "SAFE", "button_enabled": True, "reason": None, "matched_patterns": []}
 
 
 @app.get("/logs")
 async def get_logs(limit: int = 50):
-    """
-    Get scan history logs.
-    Returns recent scans ordered by timestamp (newest first).
-    """
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
     cursor.execute('''
@@ -632,11 +496,9 @@ async def get_logs(limit: int = 50):
     return {
         "logs": [
             {
-                "scan_id": r[0],
-                "timestamp": r[1],
+                "scan_id": r[0], "timestamp": r[1],
                 "input": r[2][:50] + "..." if len(r[2]) > 50 else r[2],
-                "verdict": r[3],
-                "reason": r[4]
+                "verdict": r[3], "reason": r[4]
             } for r in rows
         ]
     }
@@ -644,27 +506,18 @@ async def get_logs(limit: int = 50):
 
 @app.get("/metrics")
 async def get_metrics():
-    """
-    Get computed metrics from scan records.
-    All numbers are derived from the database (single source of truth).
-    """
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
-
     cursor.execute("SELECT COUNT(*) FROM scans")
     total = cursor.fetchone()[0]
-
     cursor.execute("SELECT COUNT(*) FROM scans WHERE verdict = 'THREAT'")
     threats = cursor.fetchone()[0]
-
     cursor.execute("SELECT COUNT(*) FROM scans WHERE verdict = 'SAFE'")
     safe = cursor.fetchone()[0]
-
     conn.close()
 
     return {
-        "total_scans": total,
-        "threats_blocked": threats,
+        "total_scans": total, "threats_blocked": threats,
         "safe_scans": safe,
         "safe_percentage": round((safe / total * 100), 1) if total > 0 else 100
     }
@@ -672,34 +525,26 @@ async def get_metrics():
 
 @app.get("/scan/urls")
 async def get_url_classifications():
-    """
-    Get aggregated URL classifications from all scans.
-    Returns safe and threat URLs with their reasons.
-    """
     conn = sqlite3.connect(DB_PATH)
     cursor = conn.cursor()
-
     cursor.execute('''
         SELECT url, domain, status, reason, timestamp 
-        FROM url_classifications 
-        ORDER BY timestamp DESC LIMIT 100
+        FROM url_classifications ORDER BY timestamp DESC LIMIT 100
     ''')
     rows = cursor.fetchall()
     conn.close()
 
-    safe = [{"url": r[0], "domain": r[1], "reason": r[3]} for r in rows if r[2] == "safe"]
-    threats = [{"url": r[0], "domain": r[1], "reason": r[3]} for r in rows if r[2] == "threat"]
+    # Include timestamp in response
+    safe = [{"url": r[0], "domain": r[1], "reason": r[3], "timestamp": r[4]} for r in rows if r[2] == "safe"]
+    threats = [{"url": r[0], "domain": r[1], "reason": r[3], "timestamp": r[4]} for r in rows if r[2] == "threat"]
 
-    return {
-        "safe_count": len(safe),
-        "threat_count": len(threats),
-        "safe": safe,
-        "threats": threats
-    }
+    return {"safe_count": len(safe), "threat_count": len(threats), "safe": safe, "threats": threats}
 
 
+# =====================================================
+# MAIN
+# =====================================================
 if __name__ == "__main__":
-    # Initialize database on startup
     init_db()
     print("=" * 60)
     print("🤖 Trinetra AI Backend Server")

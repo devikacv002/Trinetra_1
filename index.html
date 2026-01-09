@@ -230,7 +230,13 @@
 
                             <!-- Upload Button (Corner) -->
                             <div class="upload-trigger" id="uploadTrigger" title="Upload File">
-                                <span class="icon">⇪</span>
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#006647"
+                                    stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                                    <polyline points="14 2 14 8 20 8"></polyline>
+                                    <path d="M12 18v-6"></path>
+                                    <path d="M9 15l3-3 3 3"></path>
+                                </svg>
                             </div>
                         </div>
                         <input type="file" id="fileInput" style="display: none;">
@@ -281,7 +287,6 @@
                     <div class="stat-card">
                         <h3>TOTAL SCANS</h3>
                         <div class="number" id="stats-scans">0</div>
-                        <div class="trend stable">📊 All Time</div>
                     </div>
                 </div>
 
@@ -295,6 +300,15 @@
                 <div class="url-list-container">
                     <div class="url-list" id="urlList">
                         <div class="empty-state">Run a scan to see URL classifications</div>
+                    </div>
+                </div>
+
+                <!-- Activity Logs with Timestamps -->
+                <h3 style="margin-top: 30px; color: var(--primary-color); font-size: 1rem;">📋 ACTIVITY LOGS</h3>
+                <div class="logs-container"
+                    style="background: rgba(0,0,0,0.4); border: 1px solid rgba(0,255,157,0.2); border-radius: 8px; padding: 15px; margin-top: 10px; max-height: 250px; overflow-y: auto;">
+                    <div id="activityLogs" style="font-family: var(--font-mono); font-size: 0.85rem;">
+                        <div class="empty-state" style="padding: 20px;">No activity yet</div>
                     </div>
                 </div>
             </div>
